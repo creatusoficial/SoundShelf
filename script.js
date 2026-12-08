@@ -196,4 +196,413 @@ function loadLocalState() {
       state.items = Array.isArray(parsed.items)
         ? parsed.items.map((it) => ({
             ...it,
-            tracks: Array
+            tracks: Array.isArray(it.tracks) ? it.tracks : []
+          }))
+        : [];
+    }
+  } catch {}
+}
+
+function readSharedFromHash() {
+  const hash = window.location.hash || "";
+  if (!hash.startsWith("#shelf=")) return false;
+  try {
+    const encoded = hash.slice(7);
+    const binary = atob(encoded);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    const json = new TextDecoder().decode(bytes);
+    const parsed = JSON.parse(json);
+    if (parsed && Array.isArray(parsed.items)) {
+      state = {
+        owner: parsed.owner || "Biblioteca compartida",
+        items: parsed.items.map((it, idx) => ({
+          id: `shared-${idx}`,
+          ...it,
+          tracks: Array.isArray(it.tracks) ? it.tracks : []
+        }))
+      };
+      isSharedView = true;
+      return true;
+    }
+  } catch {}
+  return false;
+}
+
+function createShareLink() {
+  const compactPayload = {
+    owner: state.owner || "Mi Biblioteca",
+    items: state.items.map((item) => ({
+      type: item.type,
+      shelf: item.shelf,
+      title: item.title,
+      artist: item.artist,
+      rating: item.rating,
+      note: item.note,
+      cover: item.cover && item.cover.startsWith("http") ? item.cover : "",
+      previewUrl: item.previewUrl && item.previewUrl.startsWith("http") ? item.previewUrl : ""
+    }))
+  };
+  const json = JSON.stringify(compactPayload);
+  const bytes = new TextEncoder().encode(json);
+  let binary = "";
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  const encoded = btoa(binary);
+  return `${window.location.href.split("#")[0]}#shelf=${encoded}`;
+}
+
+function toggleAudioPlayback(key, url, buttonEl) {
+  if (!url) return;
+  if (activeAudioKey === key && !audioPlayer.paused) {
+    stopCurrentAudio();
+    return;
+  }
+  stopCurrentAudio();
+  audioPlayer.src = url;
+  activeAudioKey = key;
+  buttonEl.classList.add("playing");
+  buttonEl.textContent = "⏸ Pausar";
+  audioPlayer.play().catch(stopCurrentAudio);
+}
+
+function renderShelf() {
+  if (displayOwner) {
+    displayOwner.textContent = state.owner.trim()
+      ? `SoundShelf de ${state.owner.trim()}`
+      : "Mi Biblioteca";
+  }
+
+  const filtered =
+    activeFilter === "Todos"
+      ? state.items
+      : state.items.filter((item) => item.shelf === activeFilter);
+
+  if (shelfCount) {
+    shelfCount.textContent = `${filtered.length} ${filtered.length === 1 ? "guardado" : "guardados"}`;
+  }
+
+  if (!shelfGrid) return;
+  shelfGrid.innerHTML = "";
+
+  if (!filtered.length) {
+    shelfGrid.innerHTML = `
+      <div class="empty-state">
+        Todavía no hay canciones ni álbumes en esta estantería.<br />
+        Agregá uno arriba o tocá <strong>Cargar ejemplos</strong>.
+      </div>
+    `;
+    return;
+  }
+
+  filtered.forEach((item) => {
+    const card = document.createElement("article");
+    card.className = "shelf-card";
+
+    const isAlbum = item.type === "Álbum";
+    const isExpanded = isAlbum && expandedAlbums.has(item.id);
+    const tracks = Array.isArray(item.tracks) ? item.tracks : [];
+
+    const coverHtml = item.cover
+      ? `<img src="${escapeHtml(item.cover)}" alt="${escapeHtml(item.title)}" class="shelf-cover ${isAlbum ? "album-clickable" : ""}" />`
+      : `<div class="shelf-cover-fallback ${isAlbum ? "album-clickable" : ""}">${isAlbum ? "ALB" : "♪"}</div>`;
+
+    const starsText = renderStars(item.rating);
+    const songKey = `song-${item.id}`;
+    const isPlayingSong = activeAudioKey === songKey && !audioPlayer.paused;
+
+    const songPlayHtml =
+      !isAlbum && item.previewUrl
+        ? `<button type="button" class="play-btn ${isPlayingSong ? "playing" : ""}">${isPlayingSong ? "⏸ Pausar" : "▶ 30s"}</button>`
+        : "";
+
+    const albumToggleHtml = isAlbum
+      ? `<button type="button" class="album-toggle-btn">${
+          isExpanded ? "Ocultar temas" : tracks.length ? `Ver temas (${tracks.length})` : "Ver temas"
+        }</button>`
+      : "";
+
+    let tracklistHtml = "";
+    if (isAlbum && isExpanded) {
+      if (tracks.length) {
+        tracklistHtml = `<div class="tracklist-box">${tracks
+          .map((t, idx) => {
+            const trackKey = `album-${item.id}-track-${idx}`;
+            const isPlayingTrack = activeAudioKey === trackKey && !audioPlayer.paused;
+            const controlHtml = t.previewUrl
+              ? `<button type="button" class="track-play-btn ${isPlayingTrack ? "playing" : ""}" data-track-idx="${idx}">${isPlayingTrack ? "⏸ Pausar" : "▶ 30s"}</button>`
+              : `<span class="track-no-preview">Sin audio</span>`;
+            return `
+              <div class="track-row">
+                <div class="track-info">
+                  <span class="track-num">${escapeHtml(t.number)}.</span>
+                  <span class="track-name">${escapeHtml(t.title)}</span>
+                </div>
+                ${controlHtml}
+              </div>
+            `;
+          })
+          .join("")}</div>`;
+      } else {
+        tracklistHtml = `<div class="tracklist-box"><span class="preview-note">Buscando canciones del álbum...</span></div>`;
+      }
+    }
+
+    card.innerHTML = `
+      ${coverHtml}
+      <div class="shelf-body">
+        <div class="badges-row">
+          <span class="badge badge-type">${escapeHtml(item.type)}</span>
+          <span class="badge badge-shelf">${escapeHtml(item.shelf)}</span>
+        </div>
+        <h3 class="shelf-title ${isAlbum ? "album-clickable" : ""}">${escapeHtml(item.title)}</h3>
+        <p class="shelf-artist">${escapeHtml(item.artist)}</p>
+        ${starsText ? `<div class="shelf-stars">${starsText}</div>` : ""}
+        ${item.note ? `<p class="shelf-note">${escapeHtml(item.note)}</p>` : ""}
+        <div class="card-actions">
+          ${songPlayHtml}
+          ${albumToggleHtml}
+          <a href="${buildYouTubeSearchUrl(item)}" target="_blank" rel="noopener noreferrer" class="yt-mini-link">
+            YouTube →
+          </a>
+          ${!isSharedView ? `<button type="button" class="delete-btn" data-id="${escapeHtml(item.id)}">Quitar</button>` : ""}
+        </div>
+        ${!isAlbum && item.previewUrl ? `<span class="preview-note">Muestra de audio (30s)</span>` : ""}
+        ${tracklistHtml}
+      </div>
+    `;
+
+    const songPlayBtn = card.querySelector(".play-btn");
+    if (songPlayBtn) {
+      songPlayBtn.addEventListener("click", () => toggleAudioPlayback(songKey, item.previewUrl, songPlayBtn));
+    }
+
+    if (isAlbum) {
+      const toggleAlbum = async () => {
+        if (expandedAlbums.has(item.id)) {
+          expandedAlbums.delete(item.id);
+          renderShelf();
+          return;
+        }
+        expandedAlbums.add(item.id);
+        renderShelf();
+        if (!tracks.length) {
+          const media = await lookupTrackMedia(item);
+          if (media.cover && !item.cover) item.cover = media.cover;
+          if (media.tracks && media.tracks.length) {
+            item.tracks = media.tracks;
+            saveLocalState();
+            renderShelf();
+          }
+        }
+      };
+
+      card.querySelector(".album-toggle-btn")?.addEventListener("click", toggleAlbum);
+      card.querySelectorAll(".album-clickable").forEach((el) => el.addEventListener("click", toggleAlbum));
+      card.querySelectorAll(".track-play-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const idx = Number(btn.dataset.trackIdx);
+          const track = tracks[idx];
+          if (track?.previewUrl) toggleAudioPlayback(`album-${item.id}-track-${idx}`, track.previewUrl, btn);
+        });
+      });
+    }
+
+    card.querySelector(".delete-btn")?.addEventListener("click", () => {
+      if (activeAudioKey && activeAudioKey.includes(item.id)) stopCurrentAudio();
+      expandedAlbums.delete(item.id);
+      state.items = state.items.filter((x) => x.id !== item.id);
+      saveLocalState();
+      renderShelf();
+    });
+
+    shelfGrid.appendChild(card);
+
+    const needsCover = !item.cover;
+    const needsSongPreview = !isAlbum && !item.previewUrl;
+    const needsAlbumTracks = isAlbum && !tracks.length;
+
+    if (needsCover || needsSongPreview || needsAlbumTracks) {
+      lookupTrackMedia(item).then((media) => {
+        let changed = false;
+        if (needsCover && media.cover) {
+          item.cover = media.cover;
+          changed = true;
+        }
+        if (needsSongPreview && media.previewUrl) {
+          item.previewUrl = media.previewUrl;
+          changed = true;
+        }
+        if (needsAlbumTracks && media.tracks?.length) {
+          item.tracks = media.tracks;
+          changed = true;
+        }
+        if (changed) {
+          saveLocalState();
+          renderShelf();
+        }
+      });
+    }
+  });
+}
+
+if (howItWorksBtn && howItWorksPanel) {
+  howItWorksBtn.addEventListener("click", () => {
+    const isHidden = howItWorksPanel.classList.contains("hidden");
+    howItWorksPanel.classList.toggle("hidden", !isHidden);
+    howItWorksBtn.setAttribute("aria-expanded", String(isHidden));
+  });
+}
+
+if (ownerInput) {
+  ownerInput.addEventListener("input", () => {
+    state.owner = ownerInput.value;
+    saveLocalState();
+    renderShelf();
+  });
+}
+
+if (itemCoverFile) {
+  itemCoverFile.addEventListener("change", () => {
+    const file = itemCoverFile.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      pendingUploadedCover = String(reader.result || "");
+      if (fileStatus) fileStatus.textContent = "Foto lista ✓";
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+if (addItemForm) {
+  addItemForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const title = itemTitle.value.trim();
+    const artist = itemArtist.value.trim();
+    if (!title || !artist) return;
+
+    const newItem = {
+      id: `item-${Date.now()}`,
+      type: itemType.value,
+      shelf: itemShelf.value,
+      title,
+      artist,
+      rating: Number(itemRating.value) || 0,
+      note: itemNote.value.trim(),
+      cover: pendingUploadedCover,
+      previewUrl: "",
+      tracks: []
+    };
+
+    const media = await lookupTrackMedia(newItem);
+    if (!newItem.cover && media.cover) newItem.cover = media.cover;
+    if (media.previewUrl) newItem.previewUrl = media.previewUrl;
+    if (media.tracks?.length) newItem.tracks = media.tracks;
+
+    state.items.unshift(newItem);
+    saveLocalState();
+
+    itemTitle.value = "";
+    itemArtist.value = "";
+    itemNote.value = "";
+    pendingUploadedCover = "";
+    if (itemCoverFile) itemCoverFile.value = "";
+    if (fileStatus) fileStatus.textContent = "Subir foto";
+    renderShelf();
+  });
+}
+
+if (demoShelfBtn) {
+  demoShelfBtn.addEventListener("click", () => {
+    const existingKeys = new Set(
+      state.items.map(
+        (it) =>
+          `${String(it.type).toLowerCase()}|${String(it.title).trim().toLowerCase()}|${String(it.artist).trim().toLowerCase()}`
+      )
+    );
+
+    const missingSamples = SAMPLE_ITEMS.filter((sample) => {
+      const key = `${sample.type.toLowerCase()}|${sample.title.trim().toLowerCase()}|${sample.artist.trim().toLowerCase()}`;
+      return !existingKeys.has(key);
+    }).map((item, idx) => ({
+      ...item,
+      id: `demo-${Date.now()}-${idx}`,
+      tracks: []
+    }));
+
+    activeFilter = "Todos";
+    filterTabs.forEach((t) => t.classList.toggle("active", (t.dataset.filter || "Todos") === "Todos"));
+
+    if (!missingSamples.length) {
+      if (shareStatus) shareStatus.textContent = "Los ejemplos ya están cargados en tu biblioteca.";
+      renderShelf();
+      return;
+    }
+
+    state.items = [...missingSamples, ...state.items];
+    saveLocalState();
+    if (shareStatus) shareStatus.textContent = `Se cargaron ${missingSamples.length} ejemplos.`;
+    renderShelf();
+  });
+}
+
+filterTabs.forEach((tab) => {
+  tab.addEventListener("click", () => {
+    filterTabs.forEach((t) => t.classList.remove("active"));
+    tab.classList.add("active");
+    activeFilter = tab.dataset.filter || "Todos";
+    renderShelf();
+  });
+});
+
+if (shareShelfBtn) {
+  shareShelfBtn.addEventListener("click", async () => {
+    if (!state.items.length) {
+      if (shareStatus) shareStatus.textContent = "Agregá al menos una canción o álbum antes de compartir.";
+      return;
+    }
+    const link = createShareLink();
+    try {
+      await navigator.clipboard.writeText(link);
+      if (shareStatus) shareStatus.textContent = "Link de tu biblioteca copiado. Cualquiera que lo abra podrá verla.";
+    } catch {
+      if (shareStatus) shareStatus.textContent = "No se pudo copiar automático. Probá desde GitHub Pages.";
+    }
+  });
+}
+
+if (exitSharedBtn) {
+  exitSharedBtn.addEventListener("click", () => {
+    stopCurrentAudio();
+    expandedAlbums.clear();
+    if (window.history && window.history.replaceState) {
+      window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    } else {
+      window.location.hash = "";
+    }
+    isSharedView = false;
+    state = { owner: "", items: [] };
+    loadLocalState();
+    if (editorPanel) editorPanel.classList.remove("hidden");
+    if (sharedBanner) sharedBanner.classList.add("hidden");
+    if (ownerInput) ownerInput.value = state.owner;
+    renderShelf();
+  });
+}
+
+if (readSharedFromHash()) {
+  if (editorPanel) editorPanel.classList.add("hidden");
+  if (sharedBanner) sharedBanner.classList.remove("hidden");
+} else {
+  loadLocalState();
+}
+
+if (ownerInput) {
+  ownerInput.value = state.owner;
+}
+
+renderShelf();
